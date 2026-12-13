@@ -25,10 +25,20 @@ def prose(answer, sources):
             if not text:
                 continue
             refs = claim.get("ids",[])
-            labels = [key[1:] for key in dict.fromkeys(x for x in refs if isinstance(x,str))
-                      if key in sources] if isinstance(refs,list) else []
-            cite = ", ".join(labels)
-            lines.append(text + (f" :gray[⁽{cite}⁾]" if cite else ""))
+            citations = []
+            for key in dict.fromkeys(x for x in refs if isinstance(x,str)) if isinstance(refs,list) else ():
+                item = sources.get(key)
+                if item is None:
+                    continue
+                publisher = urlsplit(item.source).hostname or item.source
+                label = f"{publisher} · {item.published_at:%d %b}"
+                if item.page:
+                    label += f" · p. {item.page}"
+                if item.url and urlsplit(item.url).scheme in ("http","https"):
+                    citations.append(f"[{label}](<{item.url}>)")
+                else:
+                    citations.append(f"{label} (source {key[1:]})")
+            lines.append(" ".join([text,*citations]))
         if section == "conflicts" and lines:
             paragraphs.append("**Where the evidence differs**")
         paragraphs.extend(lines)
@@ -51,7 +61,7 @@ def _ask(db,currency,question,provider,end,outcome,analyst,history,cache,max_tok
     from .bank_conferences import overview
     if overview(db,currency,question,end):
         outcome["status"]="official_documents"
-        return
+        return {"documents": True}
     # Repeating a question reuses its original conversational context.
     previous = history[:-1] if history and history[-1][0]==question else history
     context = previous[-3:]
@@ -67,8 +77,9 @@ def _ask(db,currency,question,provider,end,outcome,analyst,history,cache,max_tok
         st.caption(f"No archived {bank} release text available at this cutoff.")
     if not items:
         outcome["status"]="no_evidence"
-        st.info("No matching evidence for this question.")
-        return
+        message = "No matching evidence for this question."
+        st.info(message)
+        return {"message": message}
     sources = {f"S{n}":i for n,i in enumerate(items,1)}
     model_config = Path("providers.toml")
     digest = hashlib.sha256(json.dumps([currency,question,context,provider,analyst,max_tokens,
@@ -115,7 +126,8 @@ def _ask(db,currency,question,provider,end,outcome,analyst,history,cache,max_tok
         if error or final is None:
             outcome["status"]="evidence_fallback"
             output.empty()
-            st.info("The model could not support a conclusion. Here are matching source records.")
+            message = "The model could not support a conclusion. Here are matching source records."
+            st.info(message)
             terms = set(re.findall(r"\w+",question.casefold()))
             def relevance(key):
                 item = sources[key]
@@ -144,8 +156,33 @@ def _ask(db,currency,question,provider,end,outcome,analyst,history,cache,max_tok
         raise
     finally:
         status.empty()
-    with st.expander(f"Sources and figures ({len(used)})", expanded=final is None):
-        for key in sorted(used,key=lambda k:int(k[1:])):
+    supported = final is not None and not error
+    evidence = {k:sources[k] for k in used}
+    show_sources(evidence,expanded=not supported)
+    return {"answer":prose(final.model_dump(),sources) if supported else "",
+            "message":"" if supported else message, "partial":partial, "sources":evidence}
+
+
+def show_previous(db,currency,last):
+    question,end,result = last
+    st.caption(f"Last question · {question}")
+    if result.get("documents"):
+        from .bank_conferences import overview
+        overview(db,currency,question,end)
+        return
+    if result.get("message"):
+        st.info(result["message"])
+    if result.get("answer"):
+        st.markdown(result["answer"])
+    if result.get("partial"):
+        st.caption("Some model claims were omitted because their references could not be verified.")
+    if result.get("sources"):
+        show_sources(result["sources"],expanded=not result.get("answer"))
+
+
+def show_sources(sources,expanded):
+    with st.expander(f"Sources and figures ({len(sources)})", expanded=expanded):
+        for key in sorted(sources,key=lambda k:int(k[1:])):
             item=sources[key]
             st.markdown(f"**{key[1:]}. {item.title}**")
             publisher=urlsplit(item.source).hostname or item.source

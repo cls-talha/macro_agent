@@ -16,6 +16,12 @@ from .weekly import BANKS, fetch
 
 FED = "Federal Reserve"
 CONF = re.compile(r"press conference|news conference|media conference|presser", re.I)
+# Dashboard shorthand for the selected bank. Publisher discovery uses CONF above.
+RECENT_CONFERENCE = re.compile(r"\b(?:last|latest|previous|most recent)\s+conference\b", re.I)
+OVERVIEW = re.compile(
+    r"\b(?:list|summar\w*|overview|latest|recap|highlights?|takeaways?)\b|"
+    r"\b(?:all|key|main|meeting|discussion|talking)\s+points\b", re.I
+)
 RELEASE = re.compile(r"(?:press|central.bank|policy|official|bank) releases?|policy (?:statement|decision)|rate decision", re.I)
 
 
@@ -125,8 +131,9 @@ def collect(bank,db):
 
 def overview(db, currency, question, end):
     import streamlit as st
-    conference,release = CONF.search(question), RELEASE.search(question)
-    if not (conference or release) or not re.search(r"list|all points|key points|summar|overview|latest|recap",question,re.I):
+    conference = CONF.search(question) or RECENT_CONFERENCE.search(question)
+    release = RELEASE.search(question)
+    if not (conference or release) or not OVERVIEW.search(question):
         return False
     names = [b for b in BANKS if re.search(ALIASES[b],question,re.I)]
     if re.search(r"all (?:central )?banks",question,re.I):
@@ -135,42 +142,68 @@ def overview(db, currency, question, end):
         names = [b for b,(_,code) in BANKS.items() if code==currency]
     records = list(db.records(end))
     for bank in names:
-        if conference:
-            if bank == FED:
-                from .fed_conference import show_overview
-                show_overview(db,end)
-            else:
-                pages = [i for i in records if i.source == source(bank)]
-                if pages:
-                    latest = max(i.published_at for i in pages)
-                    pages = sorted((i for i in pages if i.published_at==latest),key=lambda i:i.page or 0)
-                    st.subheader(bank+" · "+pages[0].title)
-                    st.caption(f"Published {latest:%d %b %Y}")
-                    for label,text,url in highlights(pages):
-                        st.markdown(f"- **{label}** · {text} [Source]({url})")
-                    for i in pages:
-                        render(i,i.body)
-                else:
-                    st.info(f"{bank} · No verified conference material archived by this cutoff.")
-        if release:
-            items = [i for i in records if i.source==BANKS[bank][0]]
-            if re.search(r"policy|rate decision",question,re.I):
-                items = [i for i in items if POLICY.search(i.title) or re.search(r"\bOCR (?:held|increased|reduced)",i.title,re.I)]
-                # Prefer the dated publication over a same-day rate ticker.
-                items.sort(key=lambda i:(i.published_at.date(),bool(urlsplit(i.url or "").path.strip("/")),
-                                         i.published_at),reverse=True)
-            st.subheader(bank+" · official releases")
-            if not items:
-                st.info("No matching release archived by this cutoff.")
-            elif not re.search(r"\ball\b|\blist\b",question,re.I):
-                items=items[:1]
-            else:
-                items=[i for i in items if i.published_at >= end-timedelta(days=7)] or items[:1]
-            for i in items:
-                row=db.sql("select body from release_text where id=? and fetched<=?",(i.id,end.astimezone(timezone.utc).isoformat())).fetchone()
-                st.markdown(f"**{i.published_at:%d %b %Y} · {i.title}**")
-                render(i,row[0] if row else i.body)
+        if len(names) == 1:
+            bank_documents(db,records,bank,question,end,conference,release)
+            continue
+        decision = next((i for i in records if i.source == BANKS[bank][0] and POLICY.search(i.title)),None)
+        event = next((i for i in records if i.source == source(bank)),None)
+        decision_date = decision.published_at.strftime("%d %b %Y") if decision else "unavailable"
+        event_date = event.published_at.strftime("%d %b %Y") if event else "unavailable"
+        material = event.title if event else "No conference material"
+        label = f"{bank} · Decision {decision_date} · Conference {event_date} · {material}"
+        with st.expander(label):
+            bank_documents(db,records,bank,question,end,conference,release)
     return True
+
+
+def transcript_view(pages):
+    import streamlit as st
+    with st.expander(f"Read transcript · {len(pages)} pages"):
+        for item in pages:
+            st.markdown(f"[Page {item.page}]({item.url})")
+            st.text(item.body)
+
+
+def bank_documents(db,records,bank,question,end,conference,release):
+    import streamlit as st
+    if conference:
+        if bank == FED:
+            from .fed_conference import show_overview
+            show_overview(db,end)
+        else:
+            pages = [i for i in records if i.source == source(bank)]
+            if pages:
+                latest = max(i.published_at for i in pages)
+                pages = sorted((i for i in pages if i.published_at==latest),key=lambda i:i.page or 0)
+                st.subheader(bank+" · "+pages[0].title)
+                st.caption(f"Published {latest:%d %b %Y}")
+                for label,text,url in highlights(pages):
+                    st.markdown(f"- **{label}** · {text} [Source]({url})")
+                if pages[0].page:
+                    transcript_view(pages)
+                else:
+                    render(pages[0],pages[0].body)
+            else:
+                st.info(f"{bank} · No verified conference material archived by this cutoff.")
+    if release:
+        items = [i for i in records if i.source==BANKS[bank][0]]
+        if re.search(r"policy|rate decision",question,re.I):
+            items = [i for i in items if POLICY.search(i.title) or re.search(r"\bOCR (?:held|increased|reduced)",i.title,re.I)]
+            # Prefer the dated publication over a same-day rate ticker.
+            items.sort(key=lambda i:(i.published_at.date(),bool(urlsplit(i.url or "").path.strip("/")),
+                                     i.published_at),reverse=True)
+        st.subheader(bank+" · official releases")
+        if not items:
+            st.info("No matching release archived by this cutoff.")
+        elif not re.search(r"\ball\b|\blist\b",question,re.I):
+            items=items[:1]
+        else:
+            items=[i for i in items if i.published_at >= end-timedelta(days=7)] or items[:1]
+        for i in items:
+            row=db.sql("select body from release_text where id=? and fetched<=?",(i.id,end.astimezone(timezone.utc).isoformat())).fetchone()
+            st.markdown(f"**{i.published_at:%d %b %Y} · {i.title}**")
+            render(i,row[0] if row else i.body)
+
 
 
 def highlights(pages):

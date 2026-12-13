@@ -57,7 +57,10 @@ def show_overview(db,end):
     notes = Path(__file__).with_name("conference_notes") / f"{latest:%Y%m%d}.md"
     if notes.is_file():
         st.markdown(notes.read_text())
+    else:
+        from .bank_conferences import highlights
+        for label, text, url in highlights(pages):
+            st.markdown(f"- **{label}** · {text} [Source]({url})")
     st.markdown(f"[Read the official transcript]({pages[0].url})")
-    for page in pages:
-        with st.expander(f"Transcript · page {page.page}"):
-            st.text(page.body)
+    from .bank_conferences import transcript_view
+    transcript_view(pages)

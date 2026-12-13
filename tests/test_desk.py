@@ -21,6 +21,27 @@ def item(key="n", **fields):
 
 
 class DeskTests(unittest.TestCase):
+    def test_last_conference_uses_selected_bank_and_week_cutoff(self):
+        from macro_agent.bank_conferences import overview
+        from macro_agent.weekly import BANKS
+
+        question = "list all meeting points of last conference"
+        db = Store(memory=True)
+        self.addCleanup(db.db.close)
+        with patch.object(db, "records", return_value=[]) as records, \
+                patch("macro_agent.bank_conferences.bank_documents") as show:
+            for bank, (_, currency) in BANKS.items():
+                with self.subTest(currency=currency):
+                    self.assertTrue(overview(db, currency, question, STAMP))
+                    records.assert_called_with(STAMP)
+                    self.assertEqual(show.call_args.args[2], bank)
+                    self.assertTrue(show.call_args.args[5])
+                    self.assertFalse(show.call_args.args[6])
+            self.assertTrue(overview(db, "USD", "recap the ECB's last conference", STAMP))
+            self.assertEqual(show.call_args.args[2], "ECB")
+            self.assertFalse(overview(db, "USD", "list conferences scheduled next week", STAMP))
+            self.assertFalse(overview(db, "USD", "list points from the technology conference", STAMP))
+
     def test_unreadable_release_does_not_block_other_documents(self):
         from macro_agent.releases import archive
         from macro_agent.weekly import BANKS
