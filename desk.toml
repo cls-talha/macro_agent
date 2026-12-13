@@ -1,0 +1,12 @@
+research_dir = "data/research"
+calendar_dir = "data/calendar"
+news_feeds = ["https://www.ecb.europa.eu/rss/press.html", "https://feeds.bbci.co.uk/news/business/rss.xml"]
+trusted_sources = ["https://www.ecb.europa.eu/rss/press.html"]
+calendar_feeds = [{url="https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics", currency="USD"}]
+currencies = ["USD", "JPY", "EUR", "GBP", "CAD", "CHF", "AUD", "NZD"]
+poll_minutes = 15
+exa_interval_hours = 12
+timezone = "Asia/Karachi"
+brief_hour = 7
+alerts_per_hour = 4
+max_alert_age_minutes = 60

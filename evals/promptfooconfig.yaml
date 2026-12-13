@@ -1,0 +1,17 @@
+description: Macro synthesis on a fixed fictional evidence set
+prompts:
+  - '{{question}}'
+providers:
+  - file://graph_provider.py
+tests:
+  - vars:
+      question: What does the Japanese inflation release show?
+    assert:
+      - type: is-json
+      - type: javascript
+        value: JSON.parse(output).findings.some(c => c.ids.includes("release"))
+  - vars:
+      question: What do the positioning and LF delta records show about JPY?
+    assert:
+      - type: javascript
+        value: JSON.parse(output).findings.some(c => c.ids.includes("positions") || c.ids.includes("flow"))

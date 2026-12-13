@@ -1,0 +1,9 @@
+{
+ "as_of":"2026-12-11T13:00:00+00:00",
+ "cases":[
+ {"id":"annual-forecast","currency":"USD","question":"What was the forecast for annual core CPI this week? Give the percentage.","expected":"2.9% forecast, not an actual.","sources":["8bdd5728c1450319574cfc7b822fe49b"]},
+ {"id":"monthly-surprise","currency":"USD","question":"Did monthly core CPI beat the forecast? Use the calendar record.","expected":"Cannot determine. Forecast is 0.2% and actual is absent.","sources":["cf8977864b7006adb5c928c18a5a459f"]},
+ {"id":"fed-labor","currency":"USD","question":"According to the December FOMC statement, what happened to employment and unemployment?","expected":"Job gains kept pace with the workforce and unemployment changed little.","sources":["5d516efc95756ccf77a87ce8bcfd69c4"]},
+ {"id":"yen-position","currency":"JPY","question":"Did leveraged funds become more net short or less net short in JPY between November 24 and December 1?","expected":"More net short. Net positions fell from -7682 to -25512 contracts.","sources":["31a91604bb48b111e38d427dfc1514a5","21096e32293cf3ff00aef7f4a7857420"]},
+ {"id":"rbnz-cross-market","currency":"USD","question":"What official cash rate did the RBNZ report on December 9? Give the percentage.","expected":"3.0% in the RBNZ update.","sources":["d871dc00213df84a3e996ba178a0e12b"]}
+ ]}

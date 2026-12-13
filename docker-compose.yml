@@ -1,0 +1,35 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: macro
+      POSTGRES_DB: macro
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["macro-db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U macro"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6379:6379"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["macro-stream:/data"]
+  langfuse:
+    image: langfuse/langfuse:2
+    profiles: ["tracing"]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      DATABASE_URL: postgresql://macro:${POSTGRES_PASSWORD}@db:5432/macro?schema=tracing
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-}
+      SALT: ${LANGFUSE_SALT:-}
+      TELEMETRY_ENABLED: "false"
+volumes:
+  macro-db:
+  macro-stream:

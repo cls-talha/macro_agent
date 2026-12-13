@@ -1,0 +1,14 @@
+[Unit]
+Description=Macro desk weekly news and bank PDF archive
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/macro_agent
+ExecStart=%h/Documents/macro_agent/.venv/bin/python -m macro_agent.weekly --watch
+Restart=on-failure
+RestartSec=30
+UMask=0077
+
+[Install]
+WantedBy=default.target

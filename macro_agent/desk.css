@@ -1,0 +1,24 @@
+:root { --ink:#172f2c; --forest:#12463e; --hair:#d9ded5; }
+[data-testid="stMainBlockContainer"] {max-width:1500px; padding-top:3.35rem;}
+[data-testid="stSidebar"] {border-right:1px solid var(--hair);}
+.desk-brand {font: bold 2.05rem Georgia,serif; letter-spacing:-.08em; color:var(--forest); border-bottom:2px solid var(--forest); padding:0 0 .8rem; margin-bottom:.5rem;}
+.desk-brand span {font: 600 .85rem monospace; vertical-align:middle; background:var(--forest);color:#fff; padding:.45rem .33rem; letter-spacing:-.08em; margin-right:.5rem;}
+.desk-hero {background:#123f38; color:#fffcf2; border-radius:12px; padding:clamp(1.3rem,3vw,2.7rem); display:flex; align-items:flex-end; justify-content:space-between; gap:1rem; flex-wrap:wrap; border-bottom:4px solid #b9cb84;}
+.desk-hero h1 {font:normal clamp(2.6rem,5vw,5rem)/1.05 Georgia,serif;letter-spacing:-.055em;color:#fffdf3;margin:0;padding:0;}
+.desk-hero .ticker {color:#ccdeac;font:600 .82rem monospace;letter-spacing:.14em;margin-bottom:.7rem;}
+.desk-hero .dates {font-size:1rem;color:#f2f6e9;margin-bottom:.3rem;}
+.desk-hero .status {font:.78rem monospace;color:#c0d6c9;}
+.kpi-strip {display:grid;grid-template-columns:repeat(4,1fr);background:#fffefa;border:1px solid var(--hair);border-radius:10px;overflow:hidden;}
+.kpi-cell {padding:1rem 1.25rem;border-right:1px solid var(--hair);}
+.kpi-cell:last-child {border:0;}
+.kpi-cell b {display:block;font:normal 2.05rem/1 Georgia,serif;color:var(--forest);margin-top:.45rem;}
+.kpi-cell span {font-size:.82rem;color:#51635f;}
+[data-testid="stTabs"] [role="tablist"] {gap:1.2rem;overflow-x:auto;}
+[data-testid="stTabs"] [role="tab"] {font-weight:600;white-space:nowrap;}
+[data-testid="stHeading"] h3 {font:normal 1.65rem/1.2 Georgia,serif;letter-spacing:-.035em;}
+[data-testid="stVerticalBlockBorderWrapper"] {background:#fffefa;}
+.desk-story {padding:.8rem 0;border-top:1px solid var(--hair);}
+.desk-story small {display:block;font: .73rem monospace;color:#536d65;margin-bottom:.35rem;}
+.desk-story a {color:var(--ink);font-weight:600;line-height:1.38;text-decoration:none;}
+.desk-story a:hover {text-decoration:underline;}
+@media(max-width:720px){.kpi-strip{grid-template-columns:repeat(2,1fr)}.kpi-cell{border-bottom:1px solid var(--hair)}.kpi-cell:nth-child(even){border-right:0}.desk-hero{align-items:flex-start;flex-direction:column}.kpi-cell{padding:.85rem}}

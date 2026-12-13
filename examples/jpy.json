@@ -1,0 +1,63 @@
+[
+  {
+    "id": "release",
+    "kind": "calendar",
+    "title": "Inflation release",
+    "actual": "0.3",
+    "forecast": "0.2",
+    "unit": "percent m/m",
+    "source": "Fictional example",
+    "currencies": [
+      "JPY"
+    ],
+    "published_at": "2026-11-12T12:00:00Z"
+  },
+  {
+    "id": "positions",
+    "kind": "cot",
+    "title": "Weekly yen futures positioning",
+    "long_pos": 650,
+    "short_pos": 850,
+    "unit": "contracts",
+    "source": "Fictional example",
+    "currencies": [
+      "JPY"
+    ],
+    "published_at": "2026-11-12T12:00:00Z"
+  },
+  {
+    "id": "flow",
+    "kind": "lf_delta",
+    "title": "LF delta update",
+    "delta": "20",
+    "previous_delta": "-10",
+    "unit": "contracts",
+    "source": "Fictional example",
+    "currencies": [
+      "JPY"
+    ],
+    "published_at": "2026-11-12T12:00:00Z"
+  },
+  {
+    "id": "wire",
+    "kind": "news",
+    "title": "Policymaker voices concern over price pressure",
+    "source": "Fictional example",
+    "currencies": [
+      "JPY"
+    ],
+    "published_at": "2026-11-12T12:00:00Z"
+  },
+  {
+    "id": "report",
+    "kind": "research",
+    "title": "Weekly outlook",
+    "page": 2,
+    "body": "Analysts expect price pressure to ease.",
+    "source": "Fictional example",
+    "currencies": [
+      "JPY"
+    ],
+    "published_at": "2026-11-12T12:00:00Z"
+  }
+]

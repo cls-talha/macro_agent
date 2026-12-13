@@ -1,0 +1,16 @@
+langgraph>=1,<2
+pydantic>=2,<3
+feedparser>=6,<7
+pypdf>=5,<8
+psycopg[binary]>=3.2,<4
+python-dotenv>=1,<2
+rank-bm25>=0.2,<1
+streamlit>=1.52,<2
+redis>=5,<9
+icalendar>=6,<8
+litellm>=1.74,<2
+langfuse>=2.60,<3
+requests>=2.31,<3
+pypdfium2>=4.30,<6
+beautifulsoup4>=4.12,<5
+langsmith>=0.16.12,<1
