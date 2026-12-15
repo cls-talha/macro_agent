@@ -18,7 +18,7 @@ from .store import HIGH, INJECTION, Store, iso, now
 
 def sync(db, config):
     failed = False
-    for name, collect in sources(config):
+    for name, collect in sources(config, db):
         count, error = db.ingest(name, collect)
         print(name, error or f"{count} records", flush=True)
         failed |= bool(error)

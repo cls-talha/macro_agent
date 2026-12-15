@@ -1,7 +1,8 @@
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, time, timedelta
 from pathlib import Path
+import json
 import tomllib
 import os
 from zoneinfo import ZoneInfo
@@ -37,6 +38,29 @@ def grid(records):
                  column_config={"Link": st.column_config.LinkColumn(display_text="Open source")})
 
 
+STAGE_ICONS = {"CHECK": "🔎", "FETCH": "🔵", "INDEX": "🟣", "SAVED": "🟢", "DONE": "✅",
+               "SKIP": "⚪", "WAIT": "🕒", "WARN": "🟠", "ERROR": "🔴"}
+
+
+def event_line(event, zone):
+    stamp = datetime.fromisoformat(event["time"]).astimezone(zone)
+    return f"{stamp:%H:%M:%S}  {STAGE_ICONS[event['stage']]} {event['stage']}  {event['message']}"
+
+
+def refresh_activity(db, zone):
+    with st.sidebar.popover("Refresh activity", icon=":material/history:"):
+        st.button("Reload log", key="reload_refresh_log")
+        rows = db.sql("select origin, updated, events from refresh_activity order by updated desc").fetchall()
+        if not rows:
+            st.caption("Activity appears when the first collection starts.")
+        for origin, updated, payload in rows:
+            stamp = datetime.fromisoformat(updated).astimezone(zone)
+            st.markdown(f"**{origin.capitalize()} refresh**")
+            st.caption(f"Last update {stamp:%d %b %Y · %H:%M:%S %Z} · newest first")
+            with st.container(height=270):
+                st.text("\n".join(event_line(e, zone) for e in reversed(json.loads(payload))))
+
+
 def dashboard(db, hosted=False):
     config = tomllib.loads(Path("desk.toml").read_text())
     zone = ZoneInfo(config["timezone"])
@@ -56,16 +80,25 @@ def dashboard(db, hosted=False):
     cutoff = min(current, datetime.combine(end, time.max, zone))
     st.sidebar.caption(f"Week of {start:%d %b %Y} · {zone.key}")
     if st.sidebar.button("Refresh all sources", icon=":material/refresh:", width="stretch"):
+        folder = Path(config["research_dir"])
+        before = {path.name for path in folder.glob("*.pdf")}
         with st.sidebar.status("Fetching latest data…") as status:
-            failures = refresh_sources(db, config, include_desk=True,
-                                       progress=lambda message: status.update(label=message))
+            recent = deque(maxlen=8)
+            live = status.empty()
+            def show_step(event):
+                recent.appendleft(event_line(event, zone))
+                live.text("\n".join(recent))
+            failures = refresh_sources(db, config, include_desk=True, origin="dashboard", on_event=show_step)
             if failures:
                 status.update(label="Refresh finished with gaps", state="error", expanded=True)
                 status.write("Unavailable: " + ", ".join(failures))
             else:
                 status.update(label="All configured sources refreshed", state="complete")
+        added = sum(path.name not in before for path in folder.glob("*.pdf"))
+        st.sidebar.caption(f"Research PDFs added to the library: {added}")
         current = now().astimezone(zone)
         cutoff = min(current, datetime.combine(end, time.max, zone))
+    refresh_activity(db, zone)
     records = list(db.records(current, upcoming_days=7))
     bank = next(name for name,(_,code) in BANKS.items() if code == currency)
     health = db.sql("select checked,error from health where source=?", (bank,)).fetchone()

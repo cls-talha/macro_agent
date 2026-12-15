@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
+from .refresh_log import activity
 from .store import INJECTION, iso, now
 from .weekly import BANKS
 
@@ -65,9 +66,16 @@ def archive(db):
             continue
         if db.sql("select 1 from release_text where id=?",(item.id,)).fetchone():
             continue
+        label = f"{BY_FEED[item.source]} · {item.published_at:%Y-%m-%d} · {item.id[:8]}"
+        activity("FETCH", f"Reading official release · {label}")
         try:
             if BY_FEED[item.source] == "Bank of England" and item.body.startswith("Publisher page text:\n"):
                 text = item.body.split("\n", 1)[1]
+            elif (BY_FEED[item.source] == "Reserve Bank of New Zealand"
+                  and urlsplit(item.url).scheme == "https"
+                  and urlsplit(item.url).hostname in ("rbnz.govt.nz", "www.rbnz.govt.nz")
+                  and item.body.startswith("Indexed publisher text (Exa):\n")):
+                text = item.body
             else:
                 host = urlsplit(item.source).hostname
                 data = download(item.url, host)
@@ -76,10 +84,11 @@ def archive(db):
                 raise ValueError("Unusable release text")
         except (requests.RequestException, ValueError, OSError, RuntimeError, PyPdfError) as exc:
             failed+=1
-            print(f"Release unavailable: {item.url} ({type(exc).__name__})",flush=True)
+            activity("WARN", f"Release unavailable · {label} ({type(exc).__name__})")
             continue
         db.sql("insert into release_text values(?,?,?) on conflict(id) do nothing",(item.id,iso(now()),text))
         db.db.commit()
+        activity("SAVED", f"Archived official release · {label}")
         added+=1
     return added,failed
 

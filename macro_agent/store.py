@@ -35,6 +35,8 @@ class Store:
         for ddl in [
             "items(id text primary key, kind text, published text, received text, payload text)",
             "exa_lookup(currency text primary key, checked text not null, items text)",
+            "refresh_activity(origin text primary key, updated text not null, events text not null)",
+            "research_index(name text primary key, digest text not null)",
             "health(source text primary key, checked text, latest text, error text)",
             "scores(id text primary key, level text, reason text, method text)",
             "alerts(story text primary key, item_id text, sent text)",

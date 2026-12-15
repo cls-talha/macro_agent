@@ -69,7 +69,7 @@ def _ask(db,currency,question,provider,end,outcome,analyst,history,cache,max_tok
     items = select(db,currency,retrieval,7,end)
     from .weekly import BANKS
     bank = next((name for name,(_,code) in BANKS.items() if code==currency),None)
-    official = [i for i in items if i.source==bank and i.body.startswith("Official release excerpt:")]
+    official = [i for i in items if i.source==bank and i.body.startswith(("Official release excerpt:", "Indexed publisher text (Exa):"))]
     if official:
         latest=max(official,key=lambda i:i.published_at)
         st.caption(f"Latest archived {bank} release used as context · {latest.published_at:%d %b %Y} · {latest.title}")

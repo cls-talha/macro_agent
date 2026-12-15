@@ -95,20 +95,14 @@ def publication(bank, db):
         if code == "GBP" and d.month in (2,5,8,11):
             month = d.strftime("%B").lower()
             return d,f"https://www.bankofengland.co.uk/-/media/boe/files/monetary-policy-report/{d.year}/{month}/mpr-press-conference-transcript-{month}-{d.year}.pdf","Monetary Policy Report press conference transcript"
-        if code == "NZD" and "monetary policy statement" in i.title.lower():
-            month = d.strftime("%B").lower()
-            return d,f"https://www.rbnz.govt.nz/en/news-and-events/events/{d.year}/{month}/monetary-policy-statement-and-ocr-{month}-{d.year}","Monetary Policy Statement media conference event"
     raise ValueError("No dated conference publication discovered")
 
 
-def collect(bank,db):
+def collect(bank, db, config=None):
     if BANKS[bank][1] == "NZD":
-        for i in db.records():
-            if (i.source==BANKS[bank][0] and "/events/" in (i.url or "") and
-                    CONF.search(i.body) and i.body.startswith("Indexed publisher text")):
-                yield i.model_copy(update={"source":source(bank),"id":uid(bank,i.url),"kind":"research",
-                                           "title":"Monetary policy media conference event (indexed)"})
-                return
+        from . import rbnz_conference
+        yield from rbnz_conference.collect(db, config or {"research_dir": "data/research"})
+        return
     stamp,url,title = publication(bank,db)
     host = urlsplit(BANKS[bank][0]).hostname
     if bank == "Bank of England":

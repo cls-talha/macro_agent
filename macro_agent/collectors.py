@@ -10,6 +10,7 @@ from urllib.error import HTTPError, URLError
 from time import sleep
 
 from .evidence import Item, read_items
+from .refresh_log import activity
 
 TABLES = {
     "commodity_cot": "report_date commodity long_pos short_pos spread net_pos long_pct short_pct open_interest delta_net delta_long delta_short created_at",
@@ -62,6 +63,7 @@ def cot(table):
         if result.get("errors"):
             raise ValueError(str([e.get("message") for e in result["errors"]]))
         page = result["data"][collection]
+        activity("FETCH", f"{table} · page {1 + len(seen)} received ({len(page['edges'])} rows)")
         for edge in page["edges"]:
             row = edge["node"]
             name = row.get("currency") or row["commodity"]
@@ -99,7 +101,7 @@ def rss(url, default_currency=None, read=fetch):
                        title=title, body=body, url=entry.get("link"), currencies=currencies)
 
 
-def research(path):
+def research(path, identity=None):
     from pypdf import PdfReader
     meta = json.loads(path.with_suffix(".json").read_text())
     reader = PdfReader(path)
@@ -109,7 +111,7 @@ def research(path):
         for start in range(0, len(words), 300):
             chunk = " ".join(words[start:start+320])
             count += 1
-            yield Item(id=uid(str(path.resolve()), page, start), kind="research",
+            yield Item(id=uid(identity or str(path.resolve()), page, start), kind="research",
                        source=meta["bank"], title=meta.get("title", path.stem), body=chunk,
                        page=page, url=meta.get("url",path.resolve().as_uri()) + f"#page={page}",
                        published_at=meta["published_at"], currencies=meta["currencies"])
@@ -117,7 +119,35 @@ def research(path):
         raise ValueError("PDF has no extractable text; supply a searchable PDF")
 
 
-def sources(config):
+def indexed_research(path, db):
+    """Mark a PDF complete in the same DB transaction as its last chunk."""
+    if db is None:
+        yield from research(path)
+        return
+    meta = path.with_suffix(".json").read_bytes()
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256")
+    fields = json.loads(meta)
+    # HTTP cache validators can change without changing the report or its attribution.
+    fields.pop("etag", None)
+    fields.pop("modified", None)
+    fields.pop("validator_url", None)
+    digest.update(json.dumps(fields, sort_keys=True).encode())
+    signature = digest.hexdigest()
+    row = db.sql("select digest from research_index where name=?", (path.name,)).fetchone()
+    if row and row[0] == signature:
+        activity("SKIP", f"Already indexed · {path.name}")
+        return
+    activity("INDEX", f"Extracting pages · {path.name}")
+    # Keep IDs for already-ingested archives when upgrading an existing database.
+    legacy = str(path.resolve())
+    existing = db.sql("select 1 from items where id=?", (uid(legacy, 1, 0),)).fetchone()
+    yield from research(path, legacy if existing else path.name)
+    db.sql("""insert into research_index values(?,?) on conflict(name) do update
+              set digest=excluded.digest""", (path.name, signature))
+
+
+def sources(config, db=None):
     if os.getenv("SUPABASE_URL"):
         for table in TABLES:
             yield table, lambda table=table: cot(table)
@@ -128,7 +158,7 @@ def sources(config):
     for path in Path(config["calendar_dir"]).glob("*.json"):
         yield str(path), lambda path=path: read_items(path)
     for path in Path(config["research_dir"]).glob("*.pdf"):
-        yield str(path), lambda path=path: research(path)
+        yield str(path), lambda path=path: indexed_research(path, db)
 
 
 def calendar_feed(config):

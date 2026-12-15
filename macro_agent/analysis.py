@@ -90,8 +90,11 @@ def _select(db, currency, question, days, end):
                 releases.append(i.model_copy(update={"source":bank,"body":label+"\n"+excerpt(text,question)}))
                 continue
             if row and not INJECTION.search(row[0]):
-                body = excerpt(row[0],question)
-                releases.append(i.model_copy(update={"source":bank,"body":"Official release excerpt:\n"+body}))
+                label = "Official release excerpt:"
+                text = row[0]
+                if text.startswith("Indexed publisher text (Exa):\n"):
+                    label, text = text.split("\n", 1)
+                releases.append(i.model_copy(update={"source": bank, "body": label+"\n"+excerpt(text,question)}))
                 continue
         if currency not in [c.upper() for c in i.currencies] or INJECTION.search(i.title+" "+i.body):
             continue

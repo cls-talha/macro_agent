@@ -8,17 +8,22 @@ import time
 import tomllib
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
+from io import BytesIO
 from pathlib import Path
 import requests
 from requests.exceptions import HTTPError
 from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
-from .collectors import research, rss, tags, uid
+from . import research_publishers as publishers
+from .collectors import indexed_research, rss, tags, uid
 from .evidence import Item
 from .store import Store, now
+from .refresh_log import activity, capture, source_label
 
 FJ = "https://www.financialjuice.com/feed.ashx?xy=rss"
 FF = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
@@ -33,7 +38,7 @@ BANKS = {
     "Bank of Canada": ("https://www.bankofcanada.ca/content_type/press-releases/feed/","CAD"),
     "ECB": ("https://www.ecb.europa.eu/rss/press.html","EUR"),
 }
-RESEARCH_BANKS = ("OCBC", "MUFG", "Scotiabank", "Danske Bank", "Citigroup", "Westpac")
+RESEARCH_BANKS = ("OCBC", "MUFG", "Scotiabank", "Danske Bank", "Citigroup", "Westpac", *publishers.ADDITIONAL_BANKS)
 WESTPAC_WEEKLY = "https://assets.dam.westpac.co.nz/is/content/wnzl/dist/all-of-bank/economic-reports/weekly-commentary/"
 CITI_WEEKLY = ("https://www.citibank.ae/content/dam/cgcpc/ae/prelogin/"
                "www-citibank-ae/doc/en/pdf/wealth-management/weekly-market-analysis.pdf")
@@ -66,8 +71,10 @@ def atomic(path, content):
     os.replace(f.name,path)
 
 
-def reports(bank, start, today):
-    if bank=="MUFG":
+def reports(bank, start, today, read=None):
+    if bank in publishers.ADDITIONAL_BANKS:
+        yield from publishers.reports(bank, start, today, read or fetch)
+    elif bank=="MUFG":
         seen=set()
         for link in Links(fetch(MUFG)).links:
             slug=link.get("href","")
@@ -97,52 +104,174 @@ def reports(bank, start, today):
                 yield day,"Weekly Macro View",OCBC+f"wmv%20{day.day}%20{day:%b}%20{day.year}.pdf".lower()
 
 
-def bank_research(bank,folder):
-    today=now().date()
-    start=today-timedelta(days=today.weekday()+7)
-    folder.mkdir(parents=True,exist_ok=True)
-    found=0
-    data = None
-    if bank == "Citigroup":
-        # The publisher replaces the PDF at one URL. Date the exact bytes we archive.
-        from io import BytesIO
-        data = fetch(CITI_WEEKLY)
-        cover = PdfReader(BytesIO(data)).pages[0].extract_text() or ""
-        match = re.search(r"weekly bulletin\s*[|–-]?\s*([a-z]+\s+\d{1,2},\s+\d{4})",cover,re.I)
-        if not match:
-            raise ValueError("Citi weekly bulletin has no recognizable cover date")
-        day = datetime.strptime(match[1],"%B %d, %Y").date()
-        if not start <= day <= today:
-            raise ValueError(f"Citi bulletin dated {day} is outside this and the previous week")
-        candidates = [(day,"Citi Wealth CIO Weekly Bulletin",CITI_WEEKLY)]
+def archived_issue(folder, bank, url):
+    pattern = f"{bank}-*.json" if bank == "Citigroup" else f"{bank}-*-{uid(url)[:10]}.json"
+    for side in sorted(folder.glob(pattern), reverse=True):
+        if side.with_suffix(".pdf").is_file():
+            meta = json.loads(side.read_text())
+            if meta.get("url", url) == url or meta.get("validator_url") == url:
+                return {**meta, "archive_name": side.with_suffix(".pdf").name}
+    return {}
+
+
+def rolling_issue(bank, folder, url, title):
+    cached = archived_issue(folder, bank, url)
+    headers = {}
+    if cached.get("etag"):
+        headers["If-None-Match"] = cached["etag"]
+    if cached.get("modified"):
+        headers["If-Modified-Since"] = cached["modified"]
+    activity("CHECK", f"{bank} · checking the current PDF edition")
+    with requests.get(url, headers=headers, stream=True, timeout=(8, 30)) as response:
+        response.raise_for_status()
+        validators = {"etag": response.headers.get("ETag"), "modified": response.headers.get("Last-Modified")}
+        # Some servers ignore conditional GET but return the same validator.
+        etag = validators["etag"]
+        unchanged = (etag == cached.get("etag") if etag else
+                     validators["modified"] and validators["modified"] == cached.get("modified"))
+        if cached and (response.status_code == 304 or unchanged):
+            activity("SKIP", f"{bank} · publisher confirms the archived PDF is unchanged")
+            return datetime.fromisoformat(cached["published_at"]).date(), None, {}
+        activity("FETCH", f"{bank} · reading the current PDF to identify the issue")
+        data = response.content
+    cover = PdfReader(BytesIO(data)).pages[0].extract_text() or ""
+    day = bulletin_date(bank, title, cover)
+    if cached and datetime.fromisoformat(cached["published_at"]).date() == day:
+        path = folder / cached["archive_name"]
+        if path.read_bytes() == data:
+            side = path.with_suffix(".json")
+            meta = json.loads(side.read_text())
+            if any(meta.get(k) != v for k, v in validators.items()):
+                atomic(side, json.dumps({**meta, **validators}).encode())
+            return day, None, {}
+    return day, data, validators
+
+
+def bulletin_date(bank, title, cover):
+    expected = "Weekly Bulletin" if bank == "Citigroup" else title
+    if expected.lower() not in cover.lower():
+        raise ValueError(f"No verified {bank} report title on the cover")
+    match = re.search(publishers.DATE, cover, re.I)
+    if not match:
+        raise ValueError(f"No verified {bank} publication date on the cover")
+    return datetime.strptime(match[0], "%B %d, %Y").date()
+
+
+
+def bank_research(bank, folder, db=None, timezone="UTC"):
+    if bank == "BNZ":
+        with publishers.bnz_reader(fetch) as read:
+            yield from _bank_research(bank, folder, db, timezone, read)
     else:
-        candidates = reports(bank,start,today)
-    for day,title,url in candidates:
-        path=folder/f"{bank}-{day}-{uid(url)[:10]}.pdf"
-        side=path.with_suffix(".json")
+        yield from _bank_research(bank, folder, db, timezone, fetch)
+
+
+def _bank_research(bank, folder, db, timezone, read):
+    today = now().astimezone(ZoneInfo(timezone)).date()
+    start = today - timedelta(days=today.weekday() + 7)
+    folder.mkdir(parents=True, exist_ok=True)
+    data, validators = None, {}
+    rolling_url = CITI_WEEKLY if bank == "Citigroup" else publishers.NATIONAL_PDF
+    if bank in ("Citigroup", publishers.NATIONAL):
+        title = "Citi Wealth CIO Weekly Bulletin" if bank == "Citigroup" else "Weekly Economic Watch"
+        candidates = []
+        try:
+            rolling_day, data, validators = rolling_issue(bank, folder, rolling_url, title)
+            candidates.append((rolling_day, title, rolling_url))
+        except (requests.RequestException, ValueError, PyPdfError):
+            if bank != "Citigroup":
+                raise
+            rolling_day = None
+            activity("WARN", "Citi rolling bulletin unavailable; checking dated publisher PDFs")
+        if bank == "Citigroup":
+            for offset in range((today - start).days + 1):
+                day = start + timedelta(days=offset)
+                if day.weekday() == 1 and day != rolling_day:
+                    url = f"https://www.docs.citi.com/WealthOCIO/{day:%Y%m%d}_CIO_Bulletin.pdf"
+                    candidates.append((day, title, url))
+    else:
+        candidates = reports(bank, start, today, read)
+    activity("CHECK", f"{bank} · discovering available reports")
+    found = False
+    for day, title, url in candidates:
+        rolling = url == rolling_url
+        content = data if rolling else None
+        issue_validators = validators if rolling else {}
+        if day is None:  # Mizuho publishes a monthly index; the PDF has the full date.
+            cached = archived_issue(folder, bank, url)
+            if cached:
+                day = datetime.fromisoformat(cached["published_at"]).date()
+            else:
+                activity("FETCH", f"{bank} · downloading the monthly outlook")
+                content = fetch(url)
+                cover = PdfReader(BytesIO(content)).pages[0].extract_text() or ""
+                match = re.search(publishers.DATE, cover)
+                if not match:
+                    raise ValueError("No publication date on the Mizuho cover")
+                day = datetime.strptime(match[0], "%B %d, %Y").date()
+        if day > today or (day < start and bank not in publishers.MONTHLY):
+            continue
+        # BNZ appends a cache-busting query to an already dated PDF path.
+        identity = urlsplit(url)._replace(query="", fragment="").geturl() if bank == "BNZ" else url
+        path = folder / f"{bank}-{day}-{uid(identity)[:10]}.pdf"
+        if bank == "Citigroup" and not path.exists():
+            # Two Citi endpoints can publish the same issue. Reuse its existing archive entry.
+            other_url = (f"https://www.docs.citi.com/WealthOCIO/{day:%Y%m%d}_CIO_Bulletin.pdf"
+                         if rolling else CITI_WEEKLY)
+            other = folder / f"{bank}-{day}-{uid(other_url)[:10]}.pdf"
+            if other.is_file() and other.with_suffix(".json").is_file():
+                path = other
+                if rolling:
+                    issue_validators = {**issue_validators, "validator_url": rolling_url}
+        if rolling and path.is_file() and path.with_suffix(".json").is_file():
+            # Rolling URLs can also replace an already published issue on the same date.
+            # Keep an immutable, distinguishable edition for the reader and the DB archive.
+            previous = archived_issue(folder, bank, url)
+            if previous and datetime.fromisoformat(previous["published_at"]).date() == day:
+                path = folder / previous["archive_name"]
+            if content is not None and path.read_bytes() != content:
+                revision = json.loads(path.with_suffix(".json").read_text()).get("revision", 1) + 1
+                title = f"{title} (revision {revision})"
+                path = folder / f"{bank}-{day}-v{revision:05d}-{uid(url)[:10]}.pdf"
+                issue_validators = {**issue_validators, "revision": revision}
+                activity("CHECK", f"{bank} · detected revised PDF for {day}")
+        side = path.with_suffix(".json")
         if not (path.exists() and side.exists()):
             try:
-                pdf_data=data if data is not None else fetch(url)
+                if content is None:
+                    activity("FETCH", f"{bank} · requesting PDF for {day}")
+                pdf_data = content if content is not None else read(url)
             except HTTPError as exc:
-                if exc.response.status_code in (404,410):
+                if exc.response.status_code in (404, 410):
+                    activity("SKIP", f"{bank} · no PDF at the expected link for {day}")
                     continue
                 raise
             if not pdf_data.startswith(b"%PDF"):
+                activity("WARN", f"{bank} · publisher returned a non-PDF for {day}")
                 continue
-            from io import BytesIO
-            reader=PdfReader(BytesIO(pdf_data))
+            reader = PdfReader(BytesIO(pdf_data))
             if not len(reader.pages):
+                activity("WARN", f"{bank} · empty PDF for {day}")
                 continue
-            text=" ".join((p.extract_text() or "") for p in reader.pages[:3])
-            currencies=tags(text) or ["GLOBAL"]
-            meta={"title":title,"bank":bank,"published_at":day.isoformat()+"T00:00:00+00:00",
-                  "currencies":currencies,"url":url}
-            atomic(path,pdf_data)
-            atomic(side,json.dumps(meta).encode())
-        found+=1
-        yield from research(path)
+            if bank == "Citigroup" and not rolling:
+                if bulletin_date(bank, title, reader.pages[0].extract_text() or "") != day:
+                    activity("WARN", f"Citi bulletin cover date differs from its filename for {day}")
+                    continue
+            text = " ".join((p.extract_text() or "") for p in reader.pages[:3])
+            meta = {"title": title, "bank": bank, "published_at": day.isoformat()+"T00:00:00+00:00",
+                    "currencies": tags(text) or ["GLOBAL"], "url": url, **issue_validators}
+            atomic(path, pdf_data)
+            atomic(side, json.dumps(meta).encode())
+            activity("SAVED", f"{bank} · archived {day} PDF ({len(reader.pages)} pages)")
+        elif issue_validators:
+            # Backfill HTTP validators for an edition archived before conditional requests.
+            meta = json.loads(side.read_text())
+            if any(meta.get(k) != v for k, v in issue_validators.items()):
+                atomic(side, json.dumps({**meta, **issue_validators}).encode())
+        found = True
+        yield from indexed_research(path, db)
     if not found:
-        raise ValueError("No verified PDF found for this or the previous week")
+        raise ValueError(f"No matching {bank} PDF available for the report period")
 
 
 def factory():
@@ -229,6 +358,10 @@ def policy_fallback(name, primary, config, db=None):
 def cached_exa(name, config, key, db=None):
     # Dashboard and worker hold the shared refresh lock throughout collection.
     feed, currency = BANKS[name]
+    return cached_lookup(currency, config, db, lambda: search_exa(name, feed, currency, key))
+
+
+def cached_lookup(currency, config, db, lookup):
     path = Path(config["research_dir"]) / f".exa-{currency}.json"
     checked = now()
     if db is not None and db.pg:
@@ -243,7 +376,7 @@ def cached_exa(name, config, key, db=None):
             if items is None:
                 raise ValueError(f"Exa lookup unavailable; next attempt after {datetime.fromisoformat(last)+interval}")
             return [Item.model_validate(i) for i in json.loads(items)]
-        results = search_exa(name,feed,currency,key)
+        results = lookup()
         db.sql("update exa_lookup set items=? where currency=? and checked=?",
                (json.dumps([i.model_dump(mode="json") for i in results]),currency,checked.isoformat()))
         db.db.commit()
@@ -258,7 +391,7 @@ def cached_exa(name, config, key, db=None):
     # Reserve the attempt before sending it, including timeouts and interrupted runs.
     cache = {"checked": checked.isoformat()}
     atomic(path, json.dumps(cache).encode())
-    results = search_exa(name, feed, currency, key)
+    results = lookup()
     cache["items"] = [item.model_dump(mode="json") for item in results]
     atomic(path, json.dumps(cache).encode())
     return results
@@ -313,9 +446,10 @@ def weekly_sources(config, db=None):
             if BANKS[bank][1] in {"AUD","JPY","EUR"}:
                 yield bank+" policy decision",lambda bank=bank:decision(bank)
             if bank != "Federal Reserve":
-                yield source(bank),lambda bank=bank:conference(bank,db)
+                yield source(bank),lambda bank=bank:conference(bank,db,config)
     for bank in RESEARCH_BANKS:
-        yield bank,lambda bank=bank:bank_research(bank,Path(config["research_dir"]))
+        yield bank,lambda bank=bank:bank_research(bank, Path(config["research_dir"]), db,
+                                               config.get("timezone", "UTC"))
 
 
 def restore_pdfs(db,folder):
@@ -330,6 +464,7 @@ def restore_pdfs(db,folder):
         metadata, content = db.sql("select metadata,content from research_pdfs where name=?",(name,)).fetchone()
         atomic(path,content)
         atomic(side,metadata.encode())
+        activity("SAVED", f"Restored archived PDF · {name}")
 
 
 def persist_pdfs(db,folder):
@@ -340,9 +475,10 @@ def persist_pdfs(db,folder):
             db.sql("insert into research_pdfs values(?,?,?) on conflict(name) do nothing",
                    (path.name,side.read_text(),path.read_bytes()))
             db.db.commit()
+            activity("SAVED", f"Stored PDF in PostgreSQL · {path.name}")
 
 
-def refresh_sources(db, config, include_desk=False, progress=print):
+def refresh_sources(db, config, include_desk=False, progress=None, *, origin="manual", on_event=None):
     import fcntl
     from itertools import chain
     from .collectors import sources
@@ -351,22 +487,38 @@ def refresh_sources(db, config, include_desk=False, progress=print):
     folder = Path(config["research_dir"])
     folder.mkdir(parents=True, exist_ok=True)
     failures = []
-    with (folder / ".refresh.lock").open("a") as lock:
-        progress("Waiting for any active collection to finish")
+    started = time.monotonic()
+    with (folder / ".refresh.lock").open("a") as lock, capture(db, origin, progress, on_event) as checkpoint:
+        activity("WAIT", "Waiting for the collection lock")
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for name, collect in chain(sources(config) if include_desk else (), weekly_sources(config, db)):
-            progress(f"Checking {name}")
+        activity("CHECK", f"Starting {origin} refresh")
+        if db.pg:
+            activity("CHECK", "Restoring missing PDFs from PostgreSQL")
+            restore_pdfs(db, folder)
+        for name, collect in chain(sources(config, db) if include_desk else (), weekly_sources(config, db)):
+            label = source_label(name)
+            activity("CHECK", f"Checking {label}")
+            checkpoint()
             count, error = db.ingest(name, collect)
             if error:
                 failures.append(name)
-            print(name, error or count, flush=True)
+                # Do not log request headers, credential-bearing URLs or response bodies.
+                kind = error.partition(":")[0]
+                activity("ERROR", f"{label} · source failed ({kind}). Continuing with other sources.")
+            else:
+                activity("DONE", f"{label} · {count} records processed")
         if db.pg:
-            persist_pdfs(db,folder)
-        progress("Fetching official release text")
+            activity("CHECK", "Saving new PDFs to PostgreSQL")
+            persist_pdfs(db, folder)
+        activity("CHECK", "Collecting official release text")
+        checkpoint(force=True)
         added, unavailable = archive(db)
-        print("Official release bodies (added, unavailable):", (added, unavailable), flush=True)
+        activity("DONE", f"Official releases · {added} added, {unavailable} unavailable")
         if unavailable:
             failures.append(f"{unavailable} official release documents")
+        elapsed = time.monotonic() - started
+        activity("WARN" if failures else "DONE",
+                 f"Refresh finished in {elapsed:.1f}s · {len(failures)} coverage gaps")
     return failures
 
 
@@ -383,9 +535,10 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         db=Store()
         while True:
-            refresh_sources(db, config)
+            refresh_sources(db, config, include_desk=True, origin="worker")
             if not args.watch:
                 break
+            activity("WAIT", f"Next collection in {config['poll_minutes']} minutes")
             time.sleep(config["poll_minutes"]*60)
 
 
